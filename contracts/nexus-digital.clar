@@ -198,3 +198,109 @@
 
     ;; Collect protocol fee
     (try! (stx-transfer? fee tx-sender (as-contract tx-sender)))
+
+    ;; Transfer asset ownership
+    (try! (transfer-nft token-id tx-sender))
+
+    ;; Deactivate listing
+    (map-set token-listings { token-id: token-id } {
+      price: u0,
+      seller: seller,
+      active: false,
+    })
+    (ok true)
+  )
+)
+
+;; FRACTIONAL OWNERSHIP SYSTEM
+
+;; Transfers fractional shares between users
+(define-public (transfer-shares
+    (token-id uint)
+    (recipient principal)
+    (share-amount uint)
+  )
+  (let (
+      (sender-shares (unwrap! (get-fractional-shares token-id tx-sender)
+        err-insufficient-balance
+      ))
+      (current-recipient-shares (default-to { shares: u0 } (get-fractional-shares token-id recipient)))
+      (recipient-new-shares (unwrap! (safe-add (get shares current-recipient-shares) share-amount)
+        err-overflow
+      ))
+    )
+    (asserts! (validate-recipient recipient) err-invalid-recipient)
+    (asserts! (>= (get shares sender-shares) share-amount)
+      err-insufficient-balance
+    )
+
+    ;; Update sender's share balance
+    (map-set fractional-ownership {
+      token-id: token-id,
+      owner: tx-sender,
+    } { shares: (- (get shares sender-shares) share-amount) }
+    )
+
+    ;; Update recipient's share balance
+    (map-set fractional-ownership {
+      token-id: token-id,
+      owner: recipient,
+    } { shares: recipient-new-shares }
+    )
+    (ok true)
+  )
+)
+
+;; YIELD GENERATION & STAKING MECHANICS
+
+;; Stakes digital asset to begin earning yield
+(define-public (stake-nft (token-id uint))
+  (let ((token (unwrap! (get-token-info token-id) err-invalid-token)))
+    (asserts! (is-eq tx-sender (get owner token)) err-not-token-owner)
+    (asserts! (not (get is-staked token)) err-already-staked)
+
+    ;; Update staking status
+    (map-set tokens { token-id: token-id }
+      (merge token {
+        is-staked: true,
+        stake-timestamp: stacks-block-height,
+      })
+    )
+
+    ;; Initialize reward tracking
+    (map-set staking-rewards { token-id: token-id } {
+      accumulated-yield: u0,
+      last-claim: stacks-block-height,
+    })
+
+    ;; Update global staking counter
+    (var-set total-staked (+ (var-get total-staked) u1))
+    (ok true)
+  )
+)
+
+;; Unstakes digital asset and claims final rewards
+(define-public (unstake-nft (token-id uint))
+  (let (
+      (token (unwrap! (get-token-info token-id) err-invalid-token))
+      (rewards (unwrap! (get-staking-rewards token-id) err-not-staked))
+    )
+    (asserts! (is-eq tx-sender (get owner token)) err-not-token-owner)
+    (asserts! (get is-staked token) err-not-staked)
+
+    ;; Claim accumulated rewards before unstaking
+    (try! (claim-staking-rewards token-id))
+
+    ;; Update staking status
+    (map-set tokens { token-id: token-id }
+      (merge token {
+        is-staked: false,
+        stake-timestamp: u0,
+      })
+    )
+
+    ;; Update global staking counter
+    (var-set total-staked (- (var-get total-staked) u1))
+    (ok true)
+  )
+)
